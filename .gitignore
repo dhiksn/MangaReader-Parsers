@@ -1,0 +1,16 @@
+# Gradle
+.gradle/
+build/
+*.class
+
+# Kotlin
+.kotlin/
+
+# IDE
+.idea/
+*.iml
+out/
+
+# Node.js (legacy — no longer used)
+node_modules/
+.env

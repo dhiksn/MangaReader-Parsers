@@ -1,0 +1,307 @@
+package org.dhiksn.yomika.parsers.util
+
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.Dns
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.dnsoverhttps.DnsOverHttps
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import java.net.InetAddress
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * Global HTTP client configuration. Allows setting the runtime User-Agent and DoH provider.
+ */
+object HttpClientConfig {
+    @Volatile
+    var defaultUserAgent: String? = null
+
+    @Volatile
+    var dohProvider: String = "none"
+
+    @Volatile
+    var customDohUrl: String? = null
+
+    fun clearDnsCache() {
+        SmartDns.clearCache()
+    }
+}
+
+object UserAgents {
+    const val CHROME_MOBILE =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.6367.82 Mobile Safari/537.36"
+}
+
+internal val DEFAULT_UA: String
+    get() = HttpClientConfig.defaultUserAgent ?: UserAgents.CHROME_MOBILE
+
+/**
+ * Thread-safe in-memory cookie jar to retain session and challenge cookies
+ * across requests and redirect chains.
+ */
+internal class MemoryCookieJar : CookieJar {
+    private val allCookies = Collections.synchronizedList(mutableListOf<Cookie>())
+
+    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        if (cookies.isEmpty()) return
+        synchronized(allCookies) {
+            val now = System.currentTimeMillis()
+            for (newCookie in cookies) {
+                allCookies.removeAll { it.name == newCookie.name && (it.domain == newCookie.domain || it.matches(url)) }
+                if (newCookie.expiresAt > now) {
+                    allCookies.add(newCookie)
+                }
+            }
+        }
+    }
+
+    override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        val now = System.currentTimeMillis()
+        val result = mutableListOf<Cookie>()
+        synchronized(allCookies) {
+            val iterator = allCookies.iterator()
+            while (iterator.hasNext()) {
+                val c = iterator.next()
+                if (c.expiresAt <= now) {
+                    iterator.remove()
+                } else if (c.matches(url)) {
+                    result.add(c)
+                }
+            }
+        }
+        return result
+    }
+}
+
+/**
+ * Composite CookieJar combining Android WebView's CookieManager
+ * with in-memory cookie storage for JVM/fallback environments.
+ */
+internal class AppCookieJar : CookieJar {
+    private val memoryJar = MemoryCookieJar()
+
+    override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        val list = mutableListOf<Cookie>()
+        val cm = runCatching { android.webkit.CookieManager.getInstance() }.getOrNull()
+        if (cm != null) {
+            val raw = runCatching { cm.getCookie(url.toString()) }.getOrNull()
+            if (!raw.isNullOrBlank()) {
+                list.addAll(raw.split(';').mapNotNull { Cookie.parse(url, it.trim()) })
+            }
+        }
+        val mem = memoryJar.loadForRequest(url)
+        for (c in mem) {
+            if (list.none { it.name == c.name }) {
+                list.add(c)
+            }
+        }
+        return list
+    }
+
+    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        if (cookies.isEmpty()) return
+        memoryJar.saveFromResponse(url, cookies)
+        val cm = runCatching { android.webkit.CookieManager.getInstance() }.getOrNull()
+        if (cm != null) {
+            val urlString = url.toString()
+            for (c in cookies) {
+                runCatching { cm.setCookie(urlString, c.toString()) }
+            }
+        }
+    }
+}
+
+internal val sharedCookieJar: CookieJar = AppCookieJar()
+
+/**
+ * Intelligent DNS resolver with DNS-over-HTTPS (DoH) support and automatic
+ * ISP hijacking detection.
+ */
+internal object SmartDns : Dns {
+    private val cache = ConcurrentHashMap<String, List<InetAddress>>()
+
+    private val staticFallbacks = mapOf(
+        "dns.google" to listOf("8.8.8.8", "8.8.4.4"),
+        "cloudflare-dns.com" to listOf("162.159.36.1", "162.159.46.1", "162.159.132.53"),
+        "dns.adguard-dns.com" to listOf("94.140.14.140", "94.140.14.141"),
+    )
+
+    private val bootstrapClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun tryGetByIp(ip: String): InetAddress? =
+        runCatching { InetAddress.getByName(ip) }.getOrNull()
+
+    private val cloudflareDns: Dns by lazy {
+        DnsOverHttps.Builder()
+            .client(bootstrapClient)
+            .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
+            .resolvePrivateAddresses(true)
+            .bootstrapDnsHosts(
+                listOfNotNull(
+                    tryGetByIp("162.159.36.1"),
+                    tryGetByIp("162.159.46.1"),
+                    tryGetByIp("162.159.132.53"),
+                    tryGetByIp("1.1.1.1"),
+                    tryGetByIp("1.0.0.1"),
+                )
+            )
+            .build()
+    }
+
+    private val googleDns: Dns by lazy {
+        DnsOverHttps.Builder()
+            .client(bootstrapClient)
+            .url("https://dns.google/dns-query".toHttpUrl())
+            .resolvePrivateAddresses(true)
+            .bootstrapDnsHosts(
+                listOfNotNull(
+                    tryGetByIp("8.8.8.8"),
+                    tryGetByIp("8.8.4.4"),
+                )
+            )
+            .build()
+    }
+
+    private val adguardDns: Dns by lazy {
+        DnsOverHttps.Builder()
+            .client(bootstrapClient)
+            .url("https://dns-unfiltered.adguard.com/dns-query".toHttpUrl())
+            .resolvePrivateAddresses(true)
+            .bootstrapDnsHosts(
+                listOfNotNull(
+                    tryGetByIp("94.140.14.140"),
+                    tryGetByIp("94.140.14.141"),
+                )
+            )
+            .build()
+    }
+
+    fun clearCache() {
+        cache.clear()
+    }
+
+    override fun lookup(hostname: String): List<InetAddress> {
+        val cached = cache[hostname]
+        if (cached != null) return cached
+
+        val hostLower = hostname.lowercase()
+
+        // 1. Explicit DoH provider selection
+        val dohClient = when (HttpClientConfig.dohProvider) {
+            "cloudflare" -> cloudflareDns
+            "google" -> googleDns
+            "adguard" -> adguardDns
+            "custom" -> buildCustomDoh() ?: cloudflareDns
+            else -> null
+        }
+
+        if (dohClient != null) {
+            resolveWithDoh(dohClient, hostname, hostLower)?.let { return it }
+        }
+
+        // 2. System DNS with automatic ISP hijacking detection
+        return try {
+            val systemResult = Dns.SYSTEM.lookup(hostname)
+            val isHijacked = systemResult.any { addr ->
+                val ip = addr.hostAddress ?: ""
+                ip.startsWith("202.3.218.") || ip.startsWith("36.86.63.") || ip.startsWith("118.98.") ||
+                    ip.startsWith("180.250.") || ip.startsWith("103.116.") || ip == "127.0.0.1" || ip == "0.0.0.0" || ip == "::1"
+            }
+            if (isHijacked) {
+                resolveWithDoh(cloudflareDns, hostname, hostLower)?.let { return it }
+            }
+            systemResult
+        } catch (e: Exception) {
+            resolveWithDoh(cloudflareDns, hostname, hostLower) ?: throw e
+        }
+    }
+
+    private fun resolveWithDoh(primary: Dns, hostname: String, hostLower: String): List<InetAddress>? {
+        val result = runCatching { primary.lookup(hostname) }.getOrNull()
+        if (!result.isNullOrEmpty()) {
+            cache[hostname] = result
+            return result
+        }
+        val secondary = runCatching { googleDns.lookup(hostname) }.getOrNull()
+        if (!secondary.isNullOrEmpty()) {
+            cache[hostname] = secondary
+            return secondary
+        }
+        val fb = staticFallbacks[hostLower]?.mapNotNull { tryGetByIp(it) }
+        if (!fb.isNullOrEmpty()) {
+            cache[hostname] = fb
+            return fb
+        }
+        return null
+    }
+
+    private fun buildCustomDoh(): Dns? {
+        val urlStr = HttpClientConfig.customDohUrl?.trim() ?: return null
+        return runCatching {
+            DnsOverHttps.Builder()
+                .client(bootstrapClient)
+                .url(urlStr.toHttpUrl())
+                .resolvePrivateAddresses(true)
+                .build()
+        }.getOrNull()
+    }
+}
+
+/**
+ * Shared OkHttp client with sensible defaults for connection pooling.
+ */
+internal val httpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .dns(SmartDns)
+        .cookieJar(sharedCookieJar)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+}
+
+private fun handleFailedResponse(res: okhttp3.Response, url: String): Nothing {
+    if (res.code == 404) throw NotFoundException("404 Not Found: $url")
+    error("HTTP ${res.code} for $url")
+}
+
+/**
+ * Fetches the URL and returns raw HTML string.
+ */
+internal fun getHtml(
+    url: String,
+    extraHeaders: Map<String, String> = emptyMap(),
+): String {
+    val req = Request.Builder()
+        .url(url)
+        .header("User-Agent", DEFAULT_UA)
+        .apply { extraHeaders.forEach { (k, v) -> header(k, v) } }
+        .build()
+
+    return httpClient.newCall(req).execute().use { res ->
+        if (!res.isSuccessful) handleFailedResponse(res, url)
+        res.body?.string() ?: error("Empty body for $url")
+    }
+}
+
+/**
+ * Fetches URL and parses as Jsoup Document.
+ */
+internal fun getDocument(
+    url: String,
+    extraHeaders: Map<String, String> = emptyMap(),
+): Document = Jsoup.parse(getHtml(url, extraHeaders), url)
+
+class NotFoundException(message: String) : Exception(message)
