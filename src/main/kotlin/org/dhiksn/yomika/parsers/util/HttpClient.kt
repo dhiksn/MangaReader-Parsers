@@ -1,15 +1,19 @@
 package org.dhiksn.yomika.parsers.util
 
+import android.content.Context
+import android.content.SharedPreferences
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.dnsoverhttps.DnsOverHttps
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -19,6 +23,9 @@ import java.util.concurrent.TimeUnit
  * Global HTTP client configuration. Allows setting the runtime User-Agent and DoH provider.
  */
 object HttpClientConfig {
+    private const val PREFS_NAME = "yomika_parser_http"
+    private const val UA_KEY_PREFIX = "ua_"
+
     @Volatile
     var defaultUserAgent: String? = null
 
@@ -28,9 +35,61 @@ object HttpClientConfig {
     @Volatile
     var customDohUrl: String? = null
 
+    @Volatile
+    private var prefs: SharedPreferences? = null
+
+    private val verifiedUserAgents = ConcurrentHashMap<String, String>()
+
+    fun init(context: Context) {
+        val preferences = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = preferences
+        preferences.all.forEach { (key, value) ->
+            if (key.startsWith(UA_KEY_PREFIX) && value is String && value.isNotBlank()) {
+                verifiedUserAgents[key.removePrefix(UA_KEY_PREFIX)] = value
+            }
+        }
+    }
+
     fun clearDnsCache() {
         SmartDns.clearCache()
     }
+
+    fun effectiveDefaultUserAgent(): String = defaultUserAgent ?: UserAgents.CHROME_MOBILE
+
+    fun getVerifiedUserAgent(url: String): String? {
+        val host = url.toHttpUrlOrNull()?.host?.lowercase() ?: return null
+        return verifiedUserAgents[host]
+    }
+
+    fun setVerifiedUserAgent(url: String, userAgent: String) {
+        val host = url.toHttpUrlOrNull()?.host?.lowercase() ?: return
+        val clean = userAgent.trim()
+        if (host.isEmpty() || clean.isEmpty()) return
+        verifiedUserAgents[host] = clean
+        runCatching {
+            prefs?.edit()?.putString(UA_KEY_PREFIX + host, clean)?.apply()
+        }
+    }
+
+    fun clearVerifiedUserAgent(url: String) {
+        val host = url.toHttpUrlOrNull()?.host?.lowercase() ?: return
+        verifiedUserAgents.remove(host)
+        runCatching {
+            prefs?.edit()?.remove(UA_KEY_PREFIX + host)?.apply()
+        }
+    }
+}
+
+internal fun resolveUserAgent(url: String, extraHeaders: Map<String, String>): String {
+    val verified = HttpClientConfig.getVerifiedUserAgent(url)
+    if (!verified.isNullOrBlank()) return verified
+    val headerUa = extraHeaders.entries
+        .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+        ?.value
+        ?.trim()
+    if (!headerUa.isNullOrBlank()) return headerUa
+    return DEFAULT_UA
 }
 
 object UserAgents {
@@ -273,24 +332,64 @@ internal val httpClient: OkHttpClient by lazy {
 }
 
 private fun handleFailedResponse(res: okhttp3.Response, url: String): Nothing {
-    if (res.code == 404) throw NotFoundException("404 Not Found: $url")
+    if (res.code == HttpURLConnection.HTTP_NOT_FOUND) {
+        throw NotFoundException("404 Not Found: $url")
+    }
     error("HTTP ${res.code} for $url")
 }
 
 /**
  * Fetches the URL and returns raw HTML string.
+ *
+ * When [webViewVerification] is enabled (currently Apkomik only), HTTP 403/503
+ * is classified using the same protection markers as Kotatsu's
+ * CloudFlareInterceptor. The caller (Flutter) receives a structured error,
+ * runs the automatic WebView verification, then retries the parser call.
  */
 internal fun getHtml(
     url: String,
     extraHeaders: Map<String, String> = emptyMap(),
+    webViewVerification: Boolean = false,
 ): String {
-    val req = Request.Builder()
-        .url(url)
-        .header("User-Agent", DEFAULT_UA)
-        .apply { extraHeaders.forEach { (k, v) -> header(k, v) } }
-        .build()
+    val requestHeaders = LinkedHashMap<String, String>()
+    extraHeaders.forEach { (k, v) ->
+        if (!k.equals("User-Agent", ignoreCase = true)) requestHeaders[k] = v
+    }
+    requestHeaders["User-Agent"] = resolveUserAgent(url, extraHeaders)
+    val reqBuilder = Request.Builder().url(url)
+    requestHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+    val req = reqBuilder.build()
 
     return httpClient.newCall(req).execute().use { res ->
+        if (webViewVerification &&
+            (res.code == HttpURLConnection.HTTP_FORBIDDEN ||
+                res.code == HttpURLConnection.HTTP_UNAVAILABLE)
+        ) {
+            val body = runCatching {
+                res.peekBody(512L * 1024L).string()
+            }.getOrNull()
+            val responseHeaders = LinkedHashMap<String, String>()
+            for (i in 0 until res.headers.size) {
+                val name = res.headers.name(i)
+                if (!responseHeaders.containsKey(name.lowercase())) {
+                    responseHeaders[name.lowercase()] = res.headers.value(i)
+                }
+            }
+            val headers = req.headers.toHeaderMap()
+            when (HttpProtection.detect(res.code, responseHeaders, body)) {
+                HttpProtection.PROTECTION_BLOCKED -> {
+                    throw HttpBlockedException(url, res.code, headers)
+                }
+                else -> {
+                    throw HttpVerificationRequiredException(
+                        url = url,
+                        statusCode = res.code,
+                        reason = "http_${res.code}_verification",
+                        requestHeaders = headers,
+                    )
+                }
+            }
+        }
         if (!res.isSuccessful) handleFailedResponse(res, url)
         res.body?.string() ?: error("Empty body for $url")
     }
@@ -302,6 +401,7 @@ internal fun getHtml(
 internal fun getDocument(
     url: String,
     extraHeaders: Map<String, String> = emptyMap(),
-): Document = Jsoup.parse(getHtml(url, extraHeaders), url)
+    webViewVerification: Boolean = false,
+): Document = Jsoup.parse(getHtml(url, extraHeaders, webViewVerification), url)
 
 class NotFoundException(message: String) : Exception(message)
