@@ -184,9 +184,50 @@ class LuvyaaParser : MangaParser {
         return fetchListing(buildListingUrl(pageNum = pageNum), pageNum)
     }
 
-    override suspend fun search(query: String, page: Int): PagedResult<MangaItem> {
+    override suspend fun search(query: String, page: Int): PagedResult<MangaItem> = withContext(Dispatchers.IO) {
         val pageNum = page.coerceAtLeast(1)
-        return fetchListing(buildListingUrl(pageNum = pageNum, query = query), pageNum)
+        val q = query.trim()
+        val apiUrl = "$baseUrl/api/v1/comics?search=${q.encodeUrl()}&isNsfw=true&page=$pageNum&limit=24"
+        val headers = mapOf(
+            "User-Agent" to DESKTOP_UA,
+            "Referer" to "$baseUrl/",
+            "Accept" to "application/json, text/plain, */*",
+            "Accept-Language" to "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
+        )
+        val body = getHtml(apiUrl, headers)
+        val root = body.parseJsonOrNull()?.jsonObjectOrNull()
+            ?: error("Gagal mencari komik di Luvyaa")
+        val itemsArr = root["data"]?.jsonArrayOrNull()
+
+        val data = itemsArr?.mapNotNull { itemEl ->
+            val obj = itemEl.jsonObjectOrNull() ?: return@mapNotNull null
+            val slug = obj["publicId"].stringOrNull() ?: return@mapNotNull null
+            val title = obj["title"].stringOrNull() ?: slug
+            val cover = absUrl(obj["coverPath"].stringOrNull())
+            val type = obj["type"].stringOrNull()?.lowercase()
+            val status = obj["status"].stringOrNull()?.lowercase()
+            val chNumPrim = obj["latestChapter"]?.jsonObjectOrNull()?.get("chapterNumber")
+            val chNumDouble = chNumPrim?.jsonPrimitive?.doubleOrNull
+            val latestChapter = if (chNumDouble != null) {
+                if (chNumDouble % 1.0 == 0.0) chNumDouble.toInt().toString() else chNumDouble.toString()
+            } else {
+                chNumPrim.stringOrNull()
+            }
+
+            MangaItem(
+                title = title,
+                slug = slug,
+                cover = cover,
+                type = type,
+                status = status,
+                latestChapter = latestChapter,
+                source = id,
+            )
+        } ?: emptyList()
+
+        val totalPages = root["pagination"]?.jsonObjectOrNull()?.get("totalPages")?.jsonPrimitive?.intOrNull
+        val hasNextPage = totalPages != null && pageNum < totalPages
+        PagedResult(source = id, page = pageNum, hasNextPage = hasNextPage, data = data)
     }
 
     override suspend fun getGenres(): List<Genre> = withContext(Dispatchers.IO) {
