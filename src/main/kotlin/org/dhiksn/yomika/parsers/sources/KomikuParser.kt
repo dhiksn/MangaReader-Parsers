@@ -23,7 +23,7 @@ class KomikuParser : MangaParser {
     override val name = "Komiku"
     override val lang = "id"
     override val baseUrl = "https://komiku.to"
-    override val iconUrl = "https://image.komiku.to/pub/site/0/01MAKA5Z3YR350M5WJPCGB2FQB/original.png"
+    override val iconUrl = "https://thumbnail.komiku.to/pub/site/0/01MAKA5PZN2AVXN6883K4DMQ35/w183.webp?w=96"
     override val isNsfw = false
 
     private val apiBase = "$baseUrl/api"
