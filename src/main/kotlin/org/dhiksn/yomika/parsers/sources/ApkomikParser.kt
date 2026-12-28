@@ -29,8 +29,6 @@ class ApkomikParser : MangaParser {
     private val defaultHeaders: Map<String, String>
         get() = mapOf(
             "Referer" to "$baseUrl/",
-            "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-            "Accept-Language" to "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
         )
 
     private val mangaCache = ConcurrentHashMap<String, CachedMangaInfo>()
@@ -210,7 +208,7 @@ class ApkomikParser : MangaParser {
     override suspend fun getPopular(page: Int): PagedResult<MangaItem> = withContext(Dispatchers.IO) {
         val pageNum = maxOf(1, page)
         val url = "$baseUrl/manga/?order=popular&page=$pageNum"
-        val doc = getDocument(url, defaultHeaders, webViewVerification = true)
+        val doc = getDocument(url, defaultHeaders)
         val data = parseCardList(doc)
         val (maxPage, hasNext) = parsePagination(doc, pageNum)
         PagedResult(source = id, page = pageNum, hasNextPage = hasNext, data = data)
@@ -219,7 +217,7 @@ class ApkomikParser : MangaParser {
     override suspend fun getLatest(page: Int, category: String): PagedResult<MangaItem> = withContext(Dispatchers.IO) {
         val pageNum = maxOf(1, page)
         val url = "$baseUrl/manga/?order=update&page=$pageNum"
-        val doc = getDocument(url, defaultHeaders, webViewVerification = true)
+        val doc = getDocument(url, defaultHeaders)
         val data = parseCardList(doc)
         val (maxPage, hasNext) = parsePagination(doc, pageNum)
         PagedResult(source = id, page = pageNum, hasNextPage = hasNext, data = data)
@@ -234,7 +232,7 @@ class ApkomikParser : MangaParser {
         } else {
             "$baseUrl/page/$pageNum/?s=$encodedQuery"
         }
-        val doc = getDocument(url, defaultHeaders, webViewVerification = true)
+        val doc = getDocument(url, defaultHeaders)
         val data = parseCardList(doc)
         val (maxPage, hasNext) = parsePagination(doc, pageNum)
         PagedResult(source = id, page = pageNum, hasNextPage = hasNext, data = data)
@@ -247,7 +245,7 @@ class ApkomikParser : MangaParser {
         val list = mutableListOf<Genre>()
         val seenIds = mutableSetOf<String>()
         try {
-            val doc = getDocument("$baseUrl/manga/", defaultHeaders, webViewVerification = false)
+            val doc = getDocument("$baseUrl/manga/", defaultHeaders)
             doc.select("input[name='genre[]']").forEach { input ->
                 val idVal = input.attr("value").trim()
                 if (idVal.isBlank() || !seenIds.add(idVal)) return@forEach
@@ -288,7 +286,7 @@ class ApkomikParser : MangaParser {
             "genre%5B%5D=${java.net.URLEncoder.encode(genreId, "UTF-8")}"
         }.joinToString("&")
         val url = "$baseUrl/manga/?$genreParams&order=update&page=$pageNum"
-        val doc = getDocument(url, defaultHeaders, webViewVerification = true)
+        val doc = getDocument(url, defaultHeaders)
         val data = parseCardList(doc)
         val (maxPage, hasNext) = parsePagination(doc, pageNum)
         PagedResult(source = id, page = pageNum, hasNextPage = hasNext, data = data)
@@ -301,7 +299,7 @@ class ApkomikParser : MangaParser {
         val cleanType = type.trim().lowercase()
         val encodedType = java.net.URLEncoder.encode(cleanType, "UTF-8")
         val url = "$baseUrl/manga/?type=$encodedType&order=update&page=$pageNum"
-        val doc = getDocument(url, defaultHeaders, webViewVerification = true)
+        val doc = getDocument(url, defaultHeaders)
         val data = parseCardList(doc)
         val (maxPage, hasNext) = parsePagination(doc, pageNum)
         PagedResult(source = id, page = pageNum, hasNextPage = hasNext, data = data)
@@ -336,7 +334,7 @@ class ApkomikParser : MangaParser {
         queryParams.add("page=$pageNum")
 
         val url = "$baseUrl/manga/?${queryParams.joinToString("&")}"
-        val doc = getDocument(url, defaultHeaders, webViewVerification = true)
+        val doc = getDocument(url, defaultHeaders)
         val data = parseCardList(doc)
         val (maxPage, hasNext) = parsePagination(doc, pageNum)
         PagedResult(source = id, page = pageNum, hasNextPage = hasNext, data = data)
@@ -350,7 +348,7 @@ class ApkomikParser : MangaParser {
         require(cleanSlug.isNotBlank()) { "Parameter slug wajib diisi" }
 
         val url = "$baseUrl/manga/$cleanSlug/"
-        val doc = getDocument(url, defaultHeaders, webViewVerification = true)
+        val doc = getDocument(url, defaultHeaders)
 
         val title = doc.selectFirst("div.infox h1.entry-title[itemprop='name']")?.text()?.trim()
             ?: doc.selectFirst("h1.entry-title")?.text()?.trim()
@@ -510,7 +508,7 @@ class ApkomikParser : MangaParser {
             }
         }
 
-        val html = getHtml(targetUrl, defaultHeaders, webViewVerification = true)
+        val html = getHtml(targetUrl, defaultHeaders)
         val doc = Jsoup.parse(html)
 
         val pageH1 = doc.selectFirst("h1.entry-title")?.text()?.trim()

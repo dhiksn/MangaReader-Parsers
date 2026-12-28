@@ -82,8 +82,6 @@ object HttpClientConfig {
 }
 
 internal fun resolveUserAgent(url: String, extraHeaders: Map<String, String>): String {
-    val verified = HttpClientConfig.getVerifiedUserAgent(url)
-    if (!verified.isNullOrBlank()) return verified
     val headerUa = extraHeaders.entries
         .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
         ?.value
@@ -340,16 +338,10 @@ private fun handleFailedResponse(res: okhttp3.Response, url: String): Nothing {
 
 /**
  * Fetches the URL and returns raw HTML string.
- *
- * When [webViewVerification] is enabled (currently Apkomik only), HTTP 403/503
- * is classified using the same protection markers as Kotatsu's
- * CloudFlareInterceptor. The caller (Flutter) receives a structured error,
- * runs the automatic WebView verification, then retries the parser call.
  */
 internal fun getHtml(
     url: String,
     extraHeaders: Map<String, String> = emptyMap(),
-    webViewVerification: Boolean = false,
 ): String {
     val requestHeaders = LinkedHashMap<String, String>()
     extraHeaders.forEach { (k, v) ->
@@ -361,35 +353,6 @@ internal fun getHtml(
     val req = reqBuilder.build()
 
     return httpClient.newCall(req).execute().use { res ->
-        if (webViewVerification &&
-            (res.code == HttpURLConnection.HTTP_FORBIDDEN ||
-                res.code == HttpURLConnection.HTTP_UNAVAILABLE)
-        ) {
-            val body = runCatching {
-                res.peekBody(512L * 1024L).string()
-            }.getOrNull()
-            val responseHeaders = LinkedHashMap<String, String>()
-            for (i in 0 until res.headers.size) {
-                val name = res.headers.name(i)
-                if (!responseHeaders.containsKey(name.lowercase())) {
-                    responseHeaders[name.lowercase()] = res.headers.value(i)
-                }
-            }
-            val headers = req.headers.toHeaderMap()
-            when (HttpProtection.detect(res.code, responseHeaders, body)) {
-                HttpProtection.PROTECTION_BLOCKED -> {
-                    throw HttpBlockedException(url, res.code, headers)
-                }
-                else -> {
-                    throw HttpVerificationRequiredException(
-                        url = url,
-                        statusCode = res.code,
-                        reason = "http_${res.code}_verification",
-                        requestHeaders = headers,
-                    )
-                }
-            }
-        }
         if (!res.isSuccessful) handleFailedResponse(res, url)
         res.body?.string() ?: error("Empty body for $url")
     }
@@ -401,8 +364,7 @@ internal fun getHtml(
 internal fun getDocument(
     url: String,
     extraHeaders: Map<String, String> = emptyMap(),
-    webViewVerification: Boolean = false,
-): Document = Jsoup.parse(getHtml(url, extraHeaders, webViewVerification), url)
+): Document = Jsoup.parse(getHtml(url, extraHeaders), url)
 
 /**
  * Fetches raw bytes (e.g. for images) using the shared OkHttp client with DoH,
