@@ -8,6 +8,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import org.jsoup.nodes.Document
 import java.net.URLEncoder
 
@@ -528,7 +529,34 @@ class LuvyaaParser : MangaParser {
         val pages = imagesArr.mapIndexedNotNull { idx, itemEl ->
             val imgObj = itemEl.jsonObjectOrNull()
             val rawUrl = imgObj?.get("url").stringOrNull() ?: itemEl.stringOrNull()
-            val absImg = absUrl(rawUrl) ?: return@mapIndexedNotNull null
+            var absImg = absUrl(rawUrl) ?: return@mapIndexedNotNull null
+
+            // Preserve/append scramble param (?sc=v2_... or ?sc=v1_...) so the image loader
+            // can descramble via LuvyaaDescramble.descrambleIfNeeded(url, bytes).
+            if (!Regex("""[?&]sc=""").containsMatchIn(absImg)) {
+                val scObj = imgObj?.get("scramble")?.jsonObjectOrNull()
+                if (scObj != null) {
+                    val v = scObj["v"]?.jsonPrimitive?.intOrNull
+                    val s = scObj["s"]?.jsonPrimitive?.longOrNull
+                    val scParam = when (v) {
+                        2 -> {
+                            val c = scObj["c"]?.jsonPrimitive?.intOrNull
+                            val r = scObj["r"]?.jsonPrimitive?.intOrNull
+                            if (s != null && c != null && r != null) "v2_${(s and 0xFFFFFFFFL).toString(16)}_${c}x${r}" else null
+                        }
+                        1 -> {
+                            val n = scObj["n"]?.jsonPrimitive?.intOrNull
+                            if (s != null && n != null) "v1_${(s and 0xFFFFFFFFL).toString(16)}_${n}" else null
+                        }
+                        else -> null
+                    }
+                    if (scParam != null) {
+                        val sep = if ('?' in absImg) '&' else '?'
+                        absImg = "$absImg${sep}sc=$scParam"
+                    }
+                }
+            }
+
             val pageNum = imgObj?.get("pageNumber")?.jsonPrimitive?.intOrNull ?: (idx + 1)
             MangaPage(page = pageNum, url = absImg)
         }
@@ -538,7 +566,13 @@ class LuvyaaParser : MangaParser {
         }
 
         val comicTitle = dataObj["comic"]?.jsonObjectOrNull()?.get("title").stringOrNull().orEmpty()
-        val chNum = dataObj["chapterNumber"].stringOrNull().orEmpty()
+        val chNumPrim = dataObj["chapterNumber"]
+        val chNumDouble = chNumPrim?.jsonPrimitive?.doubleOrNull
+        val chNum = if (chNumDouble != null) {
+            if (chNumDouble % 1.0 == 0.0) chNumDouble.toInt().toString() else chNumDouble.toString()
+        } else {
+            chNumPrim.stringOrNull().orEmpty()
+        }
         val pageTitle = if (comicTitle.isNotBlank()) {
             "$comicTitle Chapter $chNum".trim()
         } else {
@@ -555,6 +589,13 @@ class LuvyaaParser : MangaParser {
             referer = "$baseUrl/",
         )
     }
+
+    /**
+     * Descramble raw image bytes for a Luvyaa chapter image URL containing `?sc=...`.
+     * Call this from the app's image loader / OkHttp interceptor when loading Luvyaa pages.
+     */
+    fun descrambleImage(url: String, inputBytes: ByteArray): ByteArray =
+        LuvyaaDescramble.descrambleIfNeeded(url, inputBytes)
 
     companion object {
         private const val DESKTOP_UA =

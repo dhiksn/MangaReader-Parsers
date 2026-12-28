@@ -404,4 +404,28 @@ internal fun getDocument(
     webViewVerification: Boolean = false,
 ): Document = Jsoup.parse(getHtml(url, extraHeaders, webViewVerification), url)
 
+/**
+ * Fetches raw bytes (e.g. for images) using the shared OkHttp client with DoH,
+ * cookies, and User-Agent resolution.
+ */
+fun downloadBytes(
+    url: String,
+    extraHeaders: Map<String, String> = emptyMap(),
+): ByteArray {
+    val requestHeaders = LinkedHashMap<String, String>()
+    extraHeaders.forEach { (k, v) ->
+        if (!k.equals("User-Agent", ignoreCase = true)) requestHeaders[k] = v
+    }
+    requestHeaders["User-Agent"] = resolveUserAgent(url, extraHeaders)
+    val reqBuilder = Request.Builder()
+        .url(url)
+        .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+    requestHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+
+    return httpClient.newCall(reqBuilder.build()).execute().use { res ->
+        if (!res.isSuccessful) handleFailedResponse(res, url)
+        res.body?.bytes() ?: error("Empty body for $url")
+    }
+}
+
 class NotFoundException(message: String) : Exception(message)
