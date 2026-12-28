@@ -338,7 +338,7 @@ class LuvyaaParser : MangaParser {
                     slug = chId,
                     chapterNumber = chNumFloat,
                     title = "Chapter $chNumStr",
-                    uploadDate = normalizeChapterDate(dateRaw),
+                    uploadDate = dateRaw,
                 )
             )
         }
@@ -368,6 +368,18 @@ class LuvyaaParser : MangaParser {
                         }
                         val chNumFloat = chNumStr.toFloatOrNull()
                         val createdAt = obj["createdAt"].stringOrNull()
+                        val formattedDate = createdAt?.let { iso ->
+                            val m = Regex("""^(\d{4})-(\d{2})-(\d{2})""").find(iso)
+                            if (m != null) {
+                                val months = arrayOf("", "Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
+                                val year = m.groupValues[1]
+                                val monthIdx = m.groupValues[2].toIntOrNull() ?: 0
+                                val day = m.groupValues[3].toIntOrNull() ?: 0
+                                if (monthIdx in 1..12 && day > 0) "$day ${months[monthIdx]} $year" else iso
+                            } else {
+                                iso
+                            }
+                        }
 
                         chapters.add(
                             Chapter(
@@ -375,7 +387,7 @@ class LuvyaaParser : MangaParser {
                                 slug = chId,
                                 chapterNumber = chNumFloat,
                                 title = "Chapter $chNumStr",
-                                uploadDate = normalizeChapterDate(createdAt),
+                                uploadDate = formattedDate,
                             )
                         )
                     }

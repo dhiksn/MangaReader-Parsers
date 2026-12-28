@@ -431,7 +431,7 @@ class ApkomikParser : MangaParser {
                     slug = chSlug,
                     chapterNumber = chNum,
                     title = chNumText.ifBlank { "Chapter ${chNum ?: "?"}" },
-                    uploadDate = normalizeChapterDate(chDate),
+                    uploadDate = chDate?.ifBlank { null },
                 )
             )
         }
