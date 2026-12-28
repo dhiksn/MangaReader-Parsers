@@ -1,6 +1,7 @@
 package org.dhiksn.yomika.parsers.core
 
 import org.dhiksn.yomika.parsers.sources.ApkomikParser
+import org.dhiksn.yomika.parsers.sources.KomikuParser
 import org.dhiksn.yomika.parsers.sources.LuvyaaParser
 
 /**
@@ -12,6 +13,7 @@ object ParserRegistry {
     private val parsers: Map<String, MangaParser> by lazy {
         listOf(
             ApkomikParser(),
+            KomikuParser(),
             LuvyaaParser(),
         ).associateBy { it.id }
     }

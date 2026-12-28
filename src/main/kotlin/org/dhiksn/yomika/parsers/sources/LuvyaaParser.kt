@@ -30,7 +30,6 @@ class LuvyaaParser : MangaParser {
     private val defaultHeaders: Map<String, String>
         get() = mapOf(
             "Referer" to "$baseUrl/",
-            "User-Agent" to DESKTOP_UA,
             "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
             "Accept-Language" to "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
         )
@@ -190,7 +189,6 @@ class LuvyaaParser : MangaParser {
         val q = query.trim()
         val apiUrl = "$baseUrl/api/v1/comics?search=${q.encodeUrl()}&isNsfw=true&page=$pageNum&limit=24"
         val headers = mapOf(
-            "User-Agent" to DESKTOP_UA,
             "Referer" to "$baseUrl/",
             "Accept" to "application/json, text/plain, */*",
             "Accept-Language" to "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
@@ -510,7 +508,6 @@ class LuvyaaParser : MangaParser {
 
         val apiUrl = "$baseUrl/api/v1/chapters/${chapterId.encodeUrl()}/images"
         val headers = mapOf(
-            "User-Agent" to DESKTOP_UA,
             "x-view-ctx" to "0",
             "Referer" to "$baseUrl/baca/$chapterId",
             "Accept" to "application/json, text/plain, */*",
@@ -597,10 +594,6 @@ class LuvyaaParser : MangaParser {
     fun descrambleImage(url: String, inputBytes: ByteArray): ByteArray =
         LuvyaaDescramble.descrambleIfNeeded(url, inputBytes)
 
-    companion object {
-        private const val DESKTOP_UA =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-    }
 }
 
 private fun String.encodeUrl(): String = URLEncoder.encode(this, "UTF-8")
