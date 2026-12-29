@@ -10,6 +10,9 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.ceil
 
 /**
@@ -84,6 +87,28 @@ class KomikuParser : MangaParser {
     private fun formatNumber(num: Double): String =
         if (num % 1.0 == 0.0) num.toInt().toString() else num.toString()
 
+    private fun formatRelativeDate(iso: String?): String? {
+        if (iso.isNullOrBlank()) return null
+        val epochMs = parseChapterDate(iso)
+        if (epochMs <= 0L) return iso.substringBefore('T').ifBlank { iso }
+
+        val diffMs = System.currentTimeMillis() - epochMs
+        if (diffMs < 0L) return "Baru saja"
+
+        val diffSec = diffMs / 1000L
+        val diffMin = diffSec / 60L
+        val diffHour = diffMin / 60L
+        val diffDay = diffHour / 24L
+
+        return when {
+            diffSec < 60L -> "Baru saja"
+            diffMin < 60L -> "$diffMin menit lalu"
+            diffHour < 24L -> "$diffHour jam lalu"
+            diffDay < 7L -> "$diffDay hari lalu"
+            else -> SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Date(epochMs))
+        }
+    }
+
     private fun mapListItem(item: JsonObject): MangaItem? {
         val slug = item["slug"].stringOrNull() ?: return null
         val title = item["title"].stringOrNull() ?: slug
@@ -100,7 +125,7 @@ class KomikuParser : MangaParser {
         }
         val updatedAtRaw = item["latest_chapter"]?.jsonObjectOrNull()?.get("published_at").stringOrNull()
             ?: item["updated_at"].stringOrNull()
-        val updatedAt = normalizeChapterDate(updatedAtRaw)
+        val updatedAt = formatRelativeDate(updatedAtRaw)
         val genres = item["genres"]?.jsonArrayOrNull()
             ?.mapNotNull { it.jsonObjectOrNull()?.get("name").stringOrNull() }
             .orEmpty()
@@ -304,7 +329,7 @@ class KomikuParser : MangaParser {
                     slug = numStr,
                     chapterNumber = numDouble.toFloat(),
                     title = chTitle,
-                    uploadDate = normalizeChapterDate(publishedAt),
+                    uploadDate = formatRelativeDate(publishedAt),
                 )
             }?.sortedByDescending { it.chapterNumber ?: 0f }.orEmpty()
         }.getOrDefault(emptyList())
