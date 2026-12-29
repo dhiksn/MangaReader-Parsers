@@ -228,10 +228,30 @@ class KomikuParser : MangaParser {
     override suspend fun getLatest(page: Int, category: String): PagedResult<MangaItem> =
         fetchList(page = page, sort = "latest")
 
-    override suspend fun search(query: String, page: Int): PagedResult<MangaItem> {
-        val cleanQuery = query.trim()
-        require(cleanQuery.isNotBlank()) { "Parameter 'query' wajib diisi" }
-        return fetchList(page = page, sort = "popular", query = cleanQuery)
+    override suspend fun search(query: String, page: Int): PagedResult<MangaItem> = withContext(Dispatchers.IO) {
+        val pageNum = page.coerceAtLeast(1)
+        val q = query.trim()
+        require(q.isNotBlank()) { "Parameter 'q' wajib diisi" }
+        require(q.length >= 2) { "Ketik minimal 2 karakter" }
+
+        val url = "$apiBase/search?q=${q.encodeUrl()}&page=$pageNum"
+        val body = getHtml(url, defaultHeaders)
+        val root = body.parseJsonOrNull()?.jsonObjectOrNull()
+            ?: error("Gagal memproses response pencarian dari Komiku")
+
+        val itemsArr = root["items"]?.jsonArrayOrNull()
+        val data = itemsArr?.mapNotNull { it.jsonObjectOrNull()?.let(::mapListItem) }.orEmpty()
+        val total = root["total"]?.jsonPrimitive?.intOrNull ?: 0
+        val effectivePerPage = root["per_page"]?.jsonPrimitive?.intOrNull ?: perPage
+        val maxPage = if (total > 0) ceil(total.toDouble() / effectivePerPage).toInt() else 1
+        val hasNextPage = pageNum < maxPage
+
+        PagedResult(
+            source = id,
+            page = pageNum,
+            hasNextPage = hasNextPage,
+            data = data,
+        )
     }
 
     override suspend fun getGenres(): List<Genre> = withContext(Dispatchers.IO) {
