@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit
 object HttpClientConfig {
     private const val PREFS_NAME = "yomika_parser_http"
     private const val UA_KEY_PREFIX = "ua_"
+    private const val COOKIE_KEY_PREFIX = "cookie_"
 
     @Volatile
     var defaultUserAgent: String? = null
@@ -39,14 +40,21 @@ object HttpClientConfig {
     private var prefs: SharedPreferences? = null
 
     private val verifiedUserAgents = ConcurrentHashMap<String, String>()
+    private val customCookies = ConcurrentHashMap<String, String>()
 
     fun init(context: Context) {
         val preferences = context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = preferences
         preferences.all.forEach { (key, value) ->
-            if (key.startsWith(UA_KEY_PREFIX) && value is String && value.isNotBlank()) {
-                verifiedUserAgents[key.removePrefix(UA_KEY_PREFIX)] = value
+            if (value !is String || value.isBlank()) return@forEach
+            when {
+                key.startsWith(UA_KEY_PREFIX) -> {
+                    verifiedUserAgents[key.removePrefix(UA_KEY_PREFIX)] = value
+                }
+                key.startsWith(COOKIE_KEY_PREFIX) -> {
+                    customCookies[key.removePrefix(COOKIE_KEY_PREFIX)] = value
+                }
             }
         }
     }
@@ -79,9 +87,37 @@ object HttpClientConfig {
             prefs?.edit()?.remove(UA_KEY_PREFIX + host)?.apply()
         }
     }
+
+    fun getCustomCookie(url: String): String? {
+        val host = url.toHttpUrlOrNull()?.host?.lowercase() ?: return null
+        return customCookies[host]
+    }
+
+    fun setCustomCookie(url: String, cookie: String) {
+        val host = url.toHttpUrlOrNull()?.host?.lowercase() ?: return
+        val raw = cookie.trim()
+        if (host.isEmpty() || raw.isEmpty()) return
+        // If user pastes only the raw cf_clearance token without "name=value",
+        // wrap it as "cf_clearance=<token>".
+        val normalized = if (raw.contains("=")) raw else "cf_clearance=$raw"
+        customCookies[host] = normalized
+        runCatching {
+            prefs?.edit()?.putString(COOKIE_KEY_PREFIX + host, normalized)?.apply()
+        }
+    }
+
+    fun clearCustomCookie(url: String) {
+        val host = url.toHttpUrlOrNull()?.host?.lowercase() ?: return
+        customCookies.remove(host)
+        runCatching {
+            prefs?.edit()?.remove(COOKIE_KEY_PREFIX + host)?.apply()
+        }
+    }
 }
 
 internal fun resolveUserAgent(url: String, extraHeaders: Map<String, String>): String {
+    val customUa = HttpClientConfig.getVerifiedUserAgent(url)
+    if (!customUa.isNullOrBlank()) return customUa
     val headerUa = extraHeaders.entries
         .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
         ?.value
@@ -89,6 +125,9 @@ internal fun resolveUserAgent(url: String, extraHeaders: Map<String, String>): S
     if (!headerUa.isNullOrBlank()) return headerUa
     return DEFAULT_UA
 }
+
+internal fun resolveCustomCookie(url: String): String? =
+    HttpClientConfig.getCustomCookie(url)?.takeIf { it.isNotBlank() }
 
 object UserAgents {
     const val CHROME_MOBILE =
@@ -348,6 +387,11 @@ internal fun getHtml(
         if (!k.equals("User-Agent", ignoreCase = true)) requestHeaders[k] = v
     }
     requestHeaders["User-Agent"] = resolveUserAgent(url, extraHeaders)
+    resolveCustomCookie(url)?.let { cookie ->
+        if (requestHeaders.keys.none { it.equals("Cookie", ignoreCase = true) }) {
+            requestHeaders["Cookie"] = cookie
+        }
+    }
     val reqBuilder = Request.Builder().url(url)
     requestHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
     val req = reqBuilder.build()
@@ -379,6 +423,11 @@ fun downloadBytes(
         if (!k.equals("User-Agent", ignoreCase = true)) requestHeaders[k] = v
     }
     requestHeaders["User-Agent"] = resolveUserAgent(url, extraHeaders)
+    resolveCustomCookie(url)?.let { cookie ->
+        if (requestHeaders.keys.none { it.equals("Cookie", ignoreCase = true) }) {
+            requestHeaders["Cookie"] = cookie
+        }
+    }
     val reqBuilder = Request.Builder()
         .url(url)
         .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
